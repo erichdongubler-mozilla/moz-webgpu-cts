@@ -604,7 +604,7 @@ impl<'a> metadata::Tests<'a> for Tests {
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Test {
-    pub properties: CommonTestProps<TestOutcome>,
+    pub properties: TestProps,
     pub subtests: BTreeMap<SectionHeader, Subtest>,
 }
 
@@ -616,7 +616,7 @@ impl Test {
 }
 
 impl metadata::Test<'_> for Test {
-    type Properties = CommonTestProps<TestOutcome>;
+    type Properties = TestProps;
     type Subtests = Subtests;
 
     fn new(_span: SimpleSpan, properties: Self::Properties, subtests: Self::Subtests) -> Self {
@@ -626,6 +626,34 @@ impl metadata::Test<'_> for Test {
             subtests,
         }
     }
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct TestProps {
+    pub common: CommonTestProps<TestOutcome>,
+}
+
+impl<'a> Properties<'a> for TestProps {
+    type ParsedProperty = TestProp;
+    fn property_parser(
+        helper: &mut PropertiesParseHelper<'a>,
+    ) -> Boxed<'a, 'a, &'a str, Self::ParsedProperty, ParseError<'a>> {
+        CommonTestProp::property_parser(helper, TestOutcome::parser())
+            .map(TestProp::Common)
+            .boxed()
+    }
+
+    fn add_property(&mut self, prop: Self::ParsedProperty, emitter: &mut Emitter<Rich<'a, char>>) {
+        let Self { common } = self;
+        match prop {
+            TestProp::Common(prop) => common.insert(prop, emitter),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum TestProp {
+    Common(CommonTestProp<TestOutcome>),
 }
 
 #[derive(Default)]
@@ -688,7 +716,7 @@ fn format_test<'a>(name: &'a SectionHeader, test: &'a Test) -> impl Display + 'a
             f,
             "[{}]\n{}{}",
             name.escaped(),
-            format_common_test_properties(1, properties),
+            format_test_properties(1, properties),
             subtests
                 .iter()
                 .map(|(name, subtest)| {
@@ -703,6 +731,11 @@ fn format_test<'a>(name: &'a SectionHeader, test: &'a Test) -> impl Display + 'a
                 .join_with('\n')
         )
     })
+}
+
+fn format_test_properties(indentation: u8, property: &TestProps) -> impl Display + '_ {
+    let TestProps { common } = property;
+    format_common_test_properties(indentation, common)
 }
 
 fn format_common_test_properties<Out>(

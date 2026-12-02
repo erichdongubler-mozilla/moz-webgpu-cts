@@ -550,7 +550,7 @@ fn run(cli: Cli) -> ExitCode {
                     expected,
                     implementation_status: _,
                     tags: _,
-                } = properties;
+                } = properties.common;
 
                 let test_name = Arc::new(test_name);
 
@@ -980,6 +980,7 @@ fn run(cli: Cli) -> ExitCode {
                     } = test;
                     let mut cases = ExpandedPropertyValue::default();
                     for ((platform, build_profile), expected) in properties
+                        .common
                         .expected
                         .as_ref()
                         .unwrap_or(&Default::default())
@@ -1034,22 +1035,21 @@ fn run(cli: Cli) -> ExitCode {
                         UpdateBacklogCriteria::PermaPassing {
                             only_across_all_platforms,
                         } => {
+                            let implementation_status =
+                                &mut properties.common.implementation_status;
                             if only_across_all_platforms {
-                                properties.implementation_status = apply_criteria(
+                                *implementation_status = apply_criteria(
                                     direction,
                                     value_across_all_platforms().unwrap_or(Case::Other),
                                 )
                                 .map(ExpandedPropertyValue::unconditional)
-                                .or(properties.implementation_status);
+                                .or(*implementation_status);
                             } else {
-                                let old_impl_status =
-                                    properties.implementation_status.unwrap_or_default();
-                                properties.implementation_status.replace(cases.map_with(
-                                    |key, case| {
-                                        apply_criteria(direction, case)
-                                            .unwrap_or_else(|| old_impl_status[key])
-                                    },
-                                ));
+                                let old_impl_status = implementation_status.unwrap_or_default();
+                                implementation_status.replace(cases.map_with(|key, case| {
+                                    apply_criteria(direction, case)
+                                        .unwrap_or_else(|| old_impl_status[key])
+                                }));
                             }
                         }
                     }

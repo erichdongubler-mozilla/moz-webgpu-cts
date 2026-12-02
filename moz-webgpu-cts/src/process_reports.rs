@@ -28,7 +28,7 @@ use crate::{
         metadata::{
             properties::{ExpandedPropertyValue, Expected, NonNormalizedPropertyValue},
             BuildProfile, CommonTestProps, File, FileProps, Platform, Subtest, SubtestOutcome,
-            Test, TestOutcome,
+            Test, TestOutcome, TestProps,
         },
         path::{Browser, TestEntryPath},
     },
@@ -38,11 +38,12 @@ use crate::{
 pub(crate) mod should_update_expected;
 
 #[derive(Debug, Default)]
-pub(crate) struct Entry<Out>
+pub(crate) struct Entry<Props, Out>
 where
+    Props: EntryProps<Out>,
     Out: EnumSetType,
 {
-    pub meta_props: Option<CommonTestProps<Out>>,
+    pub meta_props: Option<Props>,
     pub reported: NonNormalizedPropertyValue<Expected<Out>>,
 }
 
@@ -67,10 +68,20 @@ where
     }
 }
 
+impl EntryProps<TestOutcome> for TestProps {
+    fn common_props(&self) -> &CommonTestProps<TestOutcome> {
+        &self.common
+    }
+
+    fn set_expected(&mut self, expected: ExpandedPropertyValue<Expected<TestOutcome>>) {
+        EntryProps::set_expected(&mut self.common, expected);
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct TestEntry {
-    pub entry: Entry<TestOutcome>,
-    pub subtests: BTreeMap<String, Entry<SubtestOutcome>>,
+    pub entry: Entry<TestProps, TestOutcome>,
+    pub subtests: BTreeMap<String, Entry<CommonTestProps<SubtestOutcome>, SubtestOutcome>>,
 }
 
 #[derive(Debug)]
@@ -615,7 +626,12 @@ pub(crate) fn process_reports(
                         subtest_reported,
                         preset,
                         &mut |meta_props, reported, key| {
-                            should_update_expected.subtest(meta_props, reported, &properties, key)
+                            should_update_expected.subtest(
+                                meta_props,
+                                reported,
+                                &properties.common,
+                                key,
+                            )
                         },
                     );
                     for (_, expected) in subtest_properties.expected.as_mut().unwrap().iter_mut() {
