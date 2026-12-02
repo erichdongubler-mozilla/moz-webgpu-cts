@@ -26,7 +26,7 @@ use whippit::{
     },
     reexport::chumsky::{
         extra::ParserExtra,
-        input::{Emitter, Input, StrInput},
+        input::{Emitter, Input, MapExtra, StrInput},
         prelude::Rich,
         primitive::{any, choice, end, just},
         span::SimpleSpan,
@@ -1041,112 +1041,35 @@ where
     {
         let conditional_term = Expr::parser(Value::parser()).validate(|prop_val, e, emitter| {
             let mut acc = Applicability::default();
-            let try_match_var =
-                |acc: &mut Applicability, val: &_, inverted: bool, emitter: &mut Emitter<_>| {
-                    match val {
-                        Value::Variable(var_name) if var_name == "debug" => {
-                            let build_profile = if inverted {
-                                BuildProfile::Optimized
-                            } else {
-                                BuildProfile::Debug
-                            };
-                            if let Some(_old) = acc.build_profile.replace(build_profile) {
-                                emitter.emit(Rich::custom(
-                                    e.span(),
-                                    "multiple `debug` conditions specified, discarding oldest",
-                                ))
-                            }
-                        }
-                        _ => {
-                            emitter.emit(Rich::custom(
-                                e.span(),
-                                format!(
-                                    concat!(
-                                        "{:?} is not a variable evaluatable with ",
-                                        "tests and subtests for WebGPU's purposes, discarding"
-                                    ),
-                                    e.slice()
-                                ),
-                            ));
-                        }
-                    }
-                };
-
-            let try_match_eq =
-                |acc: &mut Applicability, lhs: &_, rhs: &_, emitter: &mut Emitter<_>| match (
-                    lhs, rhs,
-                ) {
-                    (
-                        Expr::Value(Value::Variable(var)),
-                        Expr::Value(Value::Literal(Literal::String(lit))),
-                    ) if var == "os" => {
-                        let platform = match &**lit {
-                            "mac" => Some(Platform::MacOs),
-                            "linux" => Some(Platform::Linux),
-                            "win" => Some(Platform::Windows),
-                            _ => None,
-                        };
-                        if let Some(platform) = platform {
-                            if let Some(_old) = acc.platform.replace(platform) {
-                                emitter.emit(Rich::custom(
-                                    e.span(),
-                                    "multiple `os` conditions specified, discarding oldest",
-                                ))
-                            }
-                        } else {
-                            emitter.emit(Rich::custom(
-                                e.span(),
-                                format!(
-                                    "{lit:?}{}",
-                                    concat!(
-                                        " is not an `os` that the WebGPU ",
-                                        "team recognizes, discarding"
-                                    )
-                                ),
-                            ))
-                        }
-                    }
-                    _ => emitter.emit(Rich::custom(
-                        e.span(),
-                        format!(
-                            "{:?}{}",
-                            concat!(
-                                " is not an comparison evaluatable ",
-                                "for WebGPU's purposes, discarding"
-                            ),
-                            e.slice()
-                        ),
-                    )),
-                };
             match &prop_val {
-                Expr::Value(v) => try_match_var(&mut acc, v, false, emitter),
+                Expr::Value(v) => try_match_var(&mut acc, v, false, emitter, e),
                 Expr::And(lhs, rhs) => {
                     for term in [lhs, rhs] {
                         match &**term {
-                            Expr::Value(v) => try_match_var(&mut acc, v, false, emitter),
+                            Expr::Value(v) => try_match_var(&mut acc, v, false, emitter, e),
                             Expr::And(_, _) => emitter.emit(Rich::custom(
                                 e.span(),
                                 "`and` clauses too deep here, discarding",
                             )),
                             Expr::Not(term) => match &**term {
-                                Expr::Value(v) => try_match_var(&mut acc, v, true, emitter),
+                                Expr::Value(v) => try_match_var(&mut acc, v, true, emitter, e),
                                 _ => emitter.emit(Rich::custom(
                                     e.span(),
                                     "conditional clause inside `not` too deep here, discarding",
                                 )),
                             },
-                            Expr::Eq(lhs, rhs) => try_match_eq(&mut acc, &**lhs, &**rhs, emitter),
+                            Expr::Eq(lhs, rhs) => try_match_eq(&mut acc, lhs, rhs, emitter, e),
                         }
                     }
                 }
                 Expr::Not(term) => match &**term {
-                    Expr::Value(v) => try_match_var(&mut acc, v, true, emitter),
+                    Expr::Value(v) => try_match_var(&mut acc, v, true, emitter, e),
                     _ => emitter.emit(Rich::custom(
                         e.span(),
                         "conditional clause inside `not` too deep here, discarding",
                     )),
                 },
-                Expr::Eq(lhs, rhs) => try_match_eq(&mut acc, &**lhs, &**rhs, emitter),
+                Expr::Eq(lhs, rhs) => try_match_eq(&mut acc, lhs, rhs, emitter, e),
             };
             acc
         });
@@ -1209,6 +1132,93 @@ where
                 kind: CommonTestPropKind::Tags(val),
             }),
         ))
+    }
+}
+
+fn try_match_var<'a, 'b>(
+    acc: &mut Applicability,
+    val: &Value<'a>,
+    inverted: bool,
+    emitter: &mut Emitter<Rich<'a, char>>,
+    e: &MapExtra<'a, 'b, &'a str, ParseError<'a>>,
+) {
+    match val {
+        Value::Variable(var_name) if var_name == "debug" => {
+            let build_profile = if inverted {
+                BuildProfile::Optimized
+            } else {
+                BuildProfile::Debug
+            };
+            if let Some(_old) = acc.build_profile.replace(build_profile) {
+                emitter.emit(Rich::custom(
+                    e.span(),
+                    "multiple `debug` conditions specified, discarding oldest",
+                ))
+            }
+        }
+        _ => {
+            emitter.emit(Rich::custom(
+                e.span(),
+                format!(
+                    concat!(
+                        "{:?} is not a variable evaluatable with ",
+                        "tests and subtests for WebGPU's purposes, discarding"
+                    ),
+                    e.slice()
+                ),
+            ));
+        }
+    }
+}
+
+fn try_match_eq<'a, 'b>(
+    acc: &mut Applicability,
+    lhs: &Expr<Value<'a>>,
+    rhs: &Expr<Value<'a>>,
+    emitter: &mut Emitter<Rich<'a, char>>,
+    e: &MapExtra<'a, 'b, &'a str, ParseError<'a>>,
+) {
+    match (lhs, rhs) {
+        (Expr::Value(Value::Variable(var)), Expr::Value(Value::Literal(Literal::String(lit))))
+            if var == "os" =>
+        {
+            let platform = match &**lit {
+                "mac" => Some(Platform::MacOs),
+                "linux" => Some(Platform::Linux),
+                "win" => Some(Platform::Windows),
+                _ => None,
+            };
+            if let Some(platform) = platform {
+                if let Some(_old) = acc.platform.replace(platform) {
+                    emitter.emit(Rich::custom(
+                        e.span(),
+                        "multiple `os` conditions specified, discarding oldest",
+                    ))
+                }
+            } else {
+                emitter.emit(Rich::custom(
+                    e.span(),
+                    format!(
+                        "{lit:?}{}",
+                        concat!(
+                            " is not an `os` that the WebGPU ",
+                            "team recognizes, discarding"
+                        )
+                    ),
+                ))
+            }
+        }
+        _ => emitter.emit(Rich::custom(
+            e.span(),
+            format!(
+                "{:?}{}",
+                concat!(
+                    " is not an comparison evaluatable ",
+                    "for WebGPU's purposes, discarding"
+                ),
+                e.slice()
+            ),
+        )),
     }
 }
 
