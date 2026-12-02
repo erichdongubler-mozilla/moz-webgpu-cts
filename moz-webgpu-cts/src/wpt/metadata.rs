@@ -760,80 +760,6 @@ where
             tags,
         } = property;
 
-        fn write_normalized<T>(
-            f: &mut Formatter<'_>,
-            indent: &dyn Display,
-            ident: &str,
-            prop: ExpandedPropertyValue<T>,
-        ) -> fmt::Result
-        where
-            T: Clone + Default + Display + Eq,
-        {
-            fn if_not_default<T>(exp: &T, f: impl FnOnce() -> fmt::Result) -> fmt::Result
-            where
-                T: Default + Eq,
-            {
-                if exp != &T::default() {
-                    f()
-                } else {
-                    Ok(())
-                }
-            }
-
-            let ident = lazy_format!("{indent}{ident}");
-            let r#if = lazy_format!("{indent}  if");
-            let disp_build_profile = |build_profile| match build_profile {
-                BuildProfile::Debug => "debug",
-                BuildProfile::Optimized => "not debug",
-            };
-            let normalized = NormalizedPropertyValue::from_expanded(prop);
-            match normalized.inner() {
-                MaybeCollapsed::Collapsed(t) => match t {
-                    MaybeCollapsed::Collapsed(t) => {
-                        if_not_default(t, || writeln!(f, "{ident}: {t}"))?;
-                    }
-                    MaybeCollapsed::Expanded(by_build_profile) => {
-                        writeln!(f, "{ident}:")?;
-                        debug_assert!(!by_build_profile.is_empty());
-                        for (build_profile, t) in by_build_profile {
-                            let build_profile = disp_build_profile(*build_profile);
-                            if_not_default(t, || writeln!(f, "{if} {build_profile}: {t}"))?;
-                        }
-                    }
-                },
-                MaybeCollapsed::Expanded(by_platform) => {
-                    writeln!(f, "{ident}:")?;
-                    debug_assert!(!by_platform.is_empty());
-                    for (platform, t) in by_platform {
-                        let platform = {
-                            let platform_str = match platform {
-                                Platform::Windows => "win",
-                                Platform::Linux => "linux",
-                                Platform::MacOs => "mac",
-                            };
-                            make_lazy_format!(|f| write!(f, "os == {platform_str:?}"))
-                        };
-                        match t {
-                            MaybeCollapsed::Collapsed(t) => {
-                                if_not_default(t, || writeln!(f, "{if} {platform}: {t}"))?
-                            }
-                            MaybeCollapsed::Expanded(by_build_profile) => {
-                                debug_assert!(!by_build_profile.is_empty());
-                                for (build_profile, t) in by_build_profile {
-                                    let build_profile = disp_build_profile(*build_profile);
-                                    if_not_default(t, || {
-                                        writeln!(f, "{if} {platform} and {build_profile}: {t}")
-                                    })?;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            Ok(())
-        }
-
         if let Some(disabled) = disabled {
             write_normalized(f, &indent, "disabled", disabled.clone())?;
         }
@@ -872,6 +798,80 @@ where
 
         Ok(())
     })
+}
+
+fn write_normalized<T>(
+    f: &mut Formatter<'_>,
+    indent: &dyn Display,
+    ident: &str,
+    prop: ExpandedPropertyValue<T>,
+) -> fmt::Result
+where
+    T: Clone + Default + Display + Eq,
+{
+    fn if_not_default<T>(exp: &T, f: impl FnOnce() -> fmt::Result) -> fmt::Result
+    where
+        T: Default + Eq,
+    {
+        if exp != &T::default() {
+            f()
+        } else {
+            Ok(())
+        }
+    }
+
+    let ident = lazy_format!("{indent}{ident}");
+    let r#if = lazy_format!("{indent}  if");
+    let disp_build_profile = |build_profile| match build_profile {
+        BuildProfile::Debug => "debug",
+        BuildProfile::Optimized => "not debug",
+    };
+    let normalized = NormalizedPropertyValue::from_expanded(prop);
+    match normalized.inner() {
+        MaybeCollapsed::Collapsed(t) => match t {
+            MaybeCollapsed::Collapsed(t) => {
+                if_not_default(t, || writeln!(f, "{ident}: {t}"))?;
+            }
+            MaybeCollapsed::Expanded(by_build_profile) => {
+                writeln!(f, "{ident}:")?;
+                debug_assert!(!by_build_profile.is_empty());
+                for (build_profile, t) in by_build_profile {
+                    let build_profile = disp_build_profile(*build_profile);
+                    if_not_default(t, || writeln!(f, "{if} {build_profile}: {t}"))?;
+                }
+            }
+        },
+        MaybeCollapsed::Expanded(by_platform) => {
+            writeln!(f, "{ident}:")?;
+            debug_assert!(!by_platform.is_empty());
+            for (platform, t) in by_platform {
+                let platform = {
+                    let platform_str = match platform {
+                        Platform::Windows => "win",
+                        Platform::Linux => "linux",
+                        Platform::MacOs => "mac",
+                    };
+                    make_lazy_format!(|f| write!(f, "os == {platform_str:?}"))
+                };
+                match t {
+                    MaybeCollapsed::Collapsed(t) => {
+                        if_not_default(t, || writeln!(f, "{if} {platform}: {t}"))?
+                    }
+                    MaybeCollapsed::Expanded(by_build_profile) => {
+                        debug_assert!(!by_build_profile.is_empty());
+                        for (build_profile, t) in by_build_profile {
+                            let build_profile = disp_build_profile(*build_profile);
+                            if_not_default(t, || {
+                                writeln!(f, "{if} {platform} and {build_profile}: {t}")
+                            })?;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(())
 }
 
 /// The subset of WPT run environments can be handled by `moz-webgpu-cts`. Part of
