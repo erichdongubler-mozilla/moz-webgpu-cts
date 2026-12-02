@@ -5,6 +5,7 @@ use std::{
     collections::BTreeMap,
     fmt::{self, Display, Formatter},
     hash::Hash,
+    iter::repeat_n,
 };
 
 use enum_map::Enum;
@@ -749,9 +750,7 @@ where
         let indent = make_lazy_format!(|f| write!(
             f,
             "{}",
-            vec![""; usize::from(indentation) + 1]
-                .into_iter()
-                .join_with("  ")
+            repeat_n("", usize::from(indentation) + 1).join_with("  ")
         ));
         let CommonTestProps {
             disabled,
