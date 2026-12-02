@@ -922,63 +922,6 @@ where
 
         let CommonTestProp { kind, span } = prop;
 
-        fn conditional<T>(
-            emitter: &mut Emitter<Rich<'_, char>>,
-            span: SimpleSpan,
-            ident: &str,
-            val: &mut Option<ExpandedPropertyValue<T>>,
-            incoming: PropertyValue<Applicability, T>,
-        ) where
-            T: Clone + Default,
-        {
-            if val.is_some() {
-                emitter.emit(Rich::custom(
-                    span,
-                    format!("duplicate `{ident}` key detected"),
-                ));
-                return;
-            }
-            val.replace(match incoming {
-                PropertyValue::Unconditional(val) => ExpandedPropertyValue::unconditional(val),
-                PropertyValue::Conditional(val) => {
-                    let ConditionalValue {
-                        conditions,
-                        fallback,
-                    } = val;
-                    if conditions.is_empty() {
-                        let fallback = fallback.unwrap_or_else(|| {
-                            panic!(
-                                concat!(
-                                    "at least one condition or fallback not present ",
-                                    "in conditional `{}` property value"
-                                ),
-                                ident
-                            )
-                        });
-                        ExpandedPropertyValue::unconditional(fallback)
-                    } else {
-                        let fallback = fallback.unwrap_or_default();
-                        ExpandedPropertyValue::from_query(|p, bp| {
-                            let mut matched = None;
-
-                            for (applicability, val) in &*conditions {
-                                let Applicability {
-                                    platform,
-                                    build_profile,
-                                } = applicability;
-                                if platform.as_ref().is_none_or(|p2| *p2 == p)
-                                    && build_profile.as_ref().is_none_or(|bp2| *bp2 == bp)
-                                {
-                                    matched = Some(val.clone());
-                                }
-                            }
-                            matched.unwrap_or(fallback.clone())
-                        })
-                    }
-                }
-            });
-        }
-
         match kind {
             CommonTestPropKind::Expected(val) => {
                 conditional(emitter, span, EXPECTED_IDENT, expected, val)
@@ -996,6 +939,63 @@ where
             CommonTestPropKind::Tags(val) => conditional(emitter, span, TAGS_IDENT, tags, val),
         }
     }
+}
+
+fn conditional<T>(
+    emitter: &mut Emitter<Rich<'_, char>>,
+    span: SimpleSpan,
+    ident: &str,
+    val: &mut Option<ExpandedPropertyValue<T>>,
+    incoming: PropertyValue<Applicability, T>,
+) where
+    T: Clone + Default,
+{
+    if val.is_some() {
+        emitter.emit(Rich::custom(
+            span,
+            format!("duplicate `{ident}` key detected"),
+        ));
+        return;
+    }
+    val.replace(match incoming {
+        PropertyValue::Unconditional(val) => ExpandedPropertyValue::unconditional(val),
+        PropertyValue::Conditional(val) => {
+            let ConditionalValue {
+                conditions,
+                fallback,
+            } = val;
+            if conditions.is_empty() {
+                let fallback = fallback.unwrap_or_else(|| {
+                    panic!(
+                        concat!(
+                            "at least one condition or fallback not present ",
+                            "in conditional `{}` property value"
+                        ),
+                        ident
+                    )
+                });
+                ExpandedPropertyValue::unconditional(fallback)
+            } else {
+                let fallback = fallback.unwrap_or_default();
+                ExpandedPropertyValue::from_query(|p, bp| {
+                    let mut matched = None;
+
+                    for (applicability, val) in &*conditions {
+                        let Applicability {
+                            platform,
+                            build_profile,
+                        } = applicability;
+                        if platform.as_ref().is_none_or(|p2| *p2 == p)
+                            && build_profile.as_ref().is_none_or(|bp2| *bp2 == bp)
+                        {
+                            matched = Some(val.clone());
+                        }
+                    }
+                    matched.unwrap_or(fallback.clone())
+                })
+            }
+        }
+    });
 }
 
 /// The strict subset of WPT property conditionals that can be handled with `moz-webgpu-cts`.
