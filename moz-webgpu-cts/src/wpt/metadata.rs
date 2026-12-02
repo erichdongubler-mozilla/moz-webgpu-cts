@@ -1011,39 +1011,10 @@ pub struct Applicability {
     pub build_profile: Option<BuildProfile>,
 }
 
-#[derive(Clone, Debug)]
-pub struct CommonTestProp<Out>
-where
-    Out: EnumSetType,
-{
-    span: SimpleSpan,
-    kind: CommonTestPropKind<Out>,
-}
-
-#[derive(Clone, Debug)]
-enum CommonTestPropKind<Out>
-where
-    Out: EnumSetType,
-{
-    Expected(PropertyValue<Applicability, Expected<Out>>),
-    Disabled(PropertyValue<Applicability, DisabledString>),
-    ImplementationStatus(PropertyValue<Applicability, ImplementationStatus>),
-    Tags(PropertyValue<Applicability, Vec<String>>),
-}
-
-impl<Out> CommonTestProp<Out>
-where
-    Out: EnumSetType,
-{
-    fn property_parser<'a, P>(
-        helper: &mut PropertiesParseHelper<'a>,
-        outcome_parser: P,
-    ) -> impl Parser<'a, &'a str, CommonTestProp<Out>, ParseError<'a>>
-    where
-        Out: Eq + Hash + PartialEq,
-        P: Clone + Parser<'a, &'a str, Out, ParseError<'a>>,
-    {
-        let conditional_term = Expr::parser(Value::parser()).validate(|prop_val, e, emitter| {
+impl Applicability {
+    fn property_conditional_parser<'a>(
+    ) -> impl Parser<'a, &'a str, Applicability, ParseError<'a>> + Clone {
+        Expr::parser(Value::parser()).validate(|prop_val, e, emitter| {
             let mut acc = Applicability::default();
             match &prop_val {
                 Expr::Value(v) => try_match_var(&mut acc, v, false, emitter, e),
@@ -1076,7 +1047,43 @@ where
                 Expr::Eq(lhs, rhs) => try_match_eq(&mut acc, lhs, rhs, emitter, e),
             };
             acc
-        });
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct CommonTestProp<Out>
+where
+    Out: EnumSetType,
+{
+    span: SimpleSpan,
+    kind: CommonTestPropKind<Out>,
+}
+
+#[derive(Clone, Debug)]
+enum CommonTestPropKind<Out>
+where
+    Out: EnumSetType,
+{
+    Expected(PropertyValue<Applicability, Expected<Out>>),
+    Disabled(PropertyValue<Applicability, DisabledString>),
+    ImplementationStatus(PropertyValue<Applicability, ImplementationStatus>),
+    Tags(PropertyValue<Applicability, Vec<String>>),
+}
+
+impl<Out> CommonTestProp<Out>
+where
+    Out: EnumSetType,
+{
+    fn property_parser<'a, P>(
+        helper: &mut PropertiesParseHelper<'a>,
+        outcome_parser: P,
+    ) -> impl Parser<'a, &'a str, CommonTestProp<Out>, ParseError<'a>>
+    where
+        Out: Eq + Hash + PartialEq,
+        P: Clone + Parser<'a, &'a str, Out, ParseError<'a>>,
+    {
+        let conditional_term = Applicability::property_conditional_parser();
         choice((
             helper
                 .parser(
