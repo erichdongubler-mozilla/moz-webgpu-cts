@@ -27,8 +27,8 @@ use crate::{
     wpt::{
         metadata::{
             properties::{ExpandedPropertyValue, Expected, NonNormalizedPropertyValue},
-            BuildProfile, File, FileProps, Platform, Subtest, SubtestOutcome, Test, TestOutcome,
-            TestProps,
+            BuildProfile, CommonTestProps, File, FileProps, Platform, Subtest, SubtestOutcome,
+            Test, TestOutcome,
         },
         path::{Browser, TestEntryPath},
     },
@@ -42,7 +42,7 @@ pub(crate) struct Entry<Out>
 where
     Out: EnumSetType,
 {
-    pub meta_props: Option<TestProps<Out>>,
+    pub meta_props: Option<CommonTestProps<Out>>,
     pub reported: NonNormalizedPropertyValue<Expected<Out>>,
 }
 
@@ -121,11 +121,11 @@ fn accumulate<Out>(
 /// parent test's implementation status can be used for filtering.
 #[expect(clippy::type_complexity)]
 fn reconcile<Out>(
-    meta_props: &mut TestProps<Out>,
+    meta_props: &mut CommonTestProps<Out>,
     reported: NonNormalizedPropertyValue<Expected<Out>>,
     preset: ReportProcessingPreset,
     should_update_expected: &mut dyn FnMut(
-        &TestProps<Out>,
+        &CommonTestProps<Out>,
         &NonNormalizedPropertyValue<Expected<Out>>,
         (Platform, BuildProfile),
     ) -> bool,

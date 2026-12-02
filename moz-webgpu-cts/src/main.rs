@@ -9,7 +9,7 @@ use self::{
         metadata::{
             self,
             properties::{ExpandedPropertyValue, Expected, ImplementationStatus},
-            File, Platform, Subtest, SubtestOutcome, Test, TestOutcome, TestProps,
+            CommonTestProps, File, Platform, Subtest, SubtestOutcome, Test, TestOutcome,
         },
         path::TestEntryPath,
     },
@@ -545,7 +545,7 @@ fn run(cli: Cli) -> ExitCode {
                         },
                 } = test;
 
-                let TestProps {
+                let CommonTestProps {
                     disabled,
                     expected,
                     implementation_status: _,
@@ -670,7 +670,7 @@ fn run(cli: Cli) -> ExitCode {
                     let subtest_name = Arc::new(subtest_name);
 
                     let Subtest { properties } = subtest;
-                    let TestProps {
+                    let CommonTestProps {
                         disabled,
                         expected,
                         implementation_status: _,

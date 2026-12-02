@@ -153,7 +153,7 @@ fn expanded_expected_is_tiny() {
     );
 }
 
-/// A normalized representation of a property in [`TestProps`], which collapses backwards along the
+/// A normalized representation of a property in [`CommonTestProps`], which collapses backwards along the
 /// following branching factors:
 ///
 /// * [`Platform`]
@@ -161,7 +161,7 @@ fn expanded_expected_is_tiny() {
 ///
 /// Yes, the type is _gnarly_. Sorry about that. This is some complex domain, okay? 😆😭
 ///
-/// [`TestProps`]: crate::metadata::TestProps
+/// [`CommonTestProps`]: crate::metadata::CommonTestProps
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NormalizedPropertyValue<T>(NormalizedPropertyValueData<T>);
 

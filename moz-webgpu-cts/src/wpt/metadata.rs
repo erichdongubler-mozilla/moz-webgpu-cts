@@ -604,7 +604,7 @@ impl<'a> metadata::Tests<'a> for Tests {
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Test {
-    pub properties: TestProps<TestOutcome>,
+    pub properties: CommonTestProps<TestOutcome>,
     pub subtests: BTreeMap<SectionHeader, Subtest>,
 }
 
@@ -616,7 +616,7 @@ impl Test {
 }
 
 impl metadata::Test<'_> for Test {
-    type Properties = TestProps<TestOutcome>;
+    type Properties = CommonTestProps<TestOutcome>;
     type Subtests = Subtests;
 
     fn new(_span: SimpleSpan, properties: Self::Properties, subtests: Self::Subtests) -> Self {
@@ -654,11 +654,11 @@ impl<'a> metadata::Subtests<'a> for Subtests {
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Subtest {
-    pub properties: TestProps<SubtestOutcome>,
+    pub properties: CommonTestProps<SubtestOutcome>,
 }
 
 impl metadata::Subtest<'_> for Subtest {
-    type Properties = TestProps<SubtestOutcome>;
+    type Properties = CommonTestProps<SubtestOutcome>;
 
     fn new(_span: SimpleSpan, properties: Self::Properties) -> Self {
         Self { properties }
@@ -688,7 +688,7 @@ fn format_test<'a>(name: &'a SectionHeader, test: &'a Test) -> impl Display + 'a
             f,
             "[{}]\n{}{}",
             name.escaped(),
-            format_test_properties(1, properties),
+            format_common_test_properties(1, properties),
             subtests
                 .iter()
                 .map(|(name, subtest)| {
@@ -697,7 +697,7 @@ fn format_test<'a>(name: &'a SectionHeader, test: &'a Test) -> impl Display + 'a
                         f,
                         "  [{}]\n{}",
                         name.escaped(),
-                        format_test_properties(2, properties)
+                        format_common_test_properties(2, properties)
                     ))
                 })
                 .join_with('\n')
@@ -705,7 +705,10 @@ fn format_test<'a>(name: &'a SectionHeader, test: &'a Test) -> impl Display + 'a
     })
 }
 
-fn format_test_properties<Out>(indentation: u8, property: &TestProps<Out>) -> impl Display + '_
+fn format_common_test_properties<Out>(
+    indentation: u8,
+    property: &CommonTestProps<Out>,
+) -> impl Display + '_
 where
     Out: Default + Display + EnumSetType + Eq + PartialEq,
 {
@@ -717,7 +720,7 @@ where
                 .into_iter()
                 .join_with("  ")
         ));
-        let TestProps {
+        let CommonTestProps {
             disabled,
             expected,
             implementation_status,
@@ -862,7 +865,7 @@ pub enum BuildProfile {
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
-pub struct TestProps<Out>
+pub struct CommonTestProps<Out>
 where
     Out: EnumSetType,
 {
@@ -872,11 +875,11 @@ where
     pub tags: Option<ExpandedPropertyValue<Vec<String>>>,
 }
 
-impl<Out> TestProps<Out>
+impl<Out> CommonTestProps<Out>
 where
     Out: Clone + Default + EnumSetType + Eq + PartialEq + Hash,
 {
-    fn insert(&mut self, prop: TestProp<Out>, emitter: &mut Emitter<Rich<'_, char>>) {
+    fn insert(&mut self, prop: CommonTestProp<Out>, emitter: &mut Emitter<Rich<'_, char>>) {
         let Self {
             disabled,
             expected,
@@ -884,7 +887,7 @@ where
             tags,
         } = self;
 
-        let TestProp { kind, span } = prop;
+        let CommonTestProp { kind, span } = prop;
 
         fn conditional<T>(
             emitter: &mut Emitter<Rich<'_, char>>,
@@ -944,20 +947,20 @@ where
         }
 
         match kind {
-            TestPropKind::Expected(val) => {
+            CommonTestPropKind::Expected(val) => {
                 conditional(emitter, span, EXPECTED_IDENT, expected, val)
             }
-            TestPropKind::Disabled(val) => {
+            CommonTestPropKind::Disabled(val) => {
                 conditional(emitter, span, DISABLED_IDENT, disabled, val)
             }
-            TestPropKind::ImplementationStatus(val) => conditional(
+            CommonTestPropKind::ImplementationStatus(val) => conditional(
                 emitter,
                 span,
                 ImplementationStatus::IDENT,
                 implementation_status,
                 val,
             ),
-            TestPropKind::Tags(val) => conditional(emitter, span, TAGS_IDENT, tags, val),
+            CommonTestPropKind::Tags(val) => conditional(emitter, span, TAGS_IDENT, tags, val),
         }
     }
 }
@@ -973,16 +976,16 @@ pub struct Applicability {
 }
 
 #[derive(Clone, Debug)]
-pub struct TestProp<Out>
+pub struct CommonTestProp<Out>
 where
     Out: EnumSetType,
 {
     span: SimpleSpan,
-    kind: TestPropKind<Out>,
+    kind: CommonTestPropKind<Out>,
 }
 
 #[derive(Clone, Debug)]
-enum TestPropKind<Out>
+enum CommonTestPropKind<Out>
 where
     Out: EnumSetType,
 {
@@ -992,14 +995,14 @@ where
     Tags(PropertyValue<Applicability, Vec<String>>),
 }
 
-impl<Out> TestProp<Out>
+impl<Out> CommonTestProp<Out>
 where
     Out: EnumSetType,
 {
     fn property_parser<'a, P>(
         helper: &mut PropertiesParseHelper<'a>,
         outcome_parser: P,
-    ) -> impl Parser<'a, &'a str, TestProp<Out>, ParseError<'a>>
+    ) -> impl Parser<'a, &'a str, CommonTestProp<Out>, ParseError<'a>>
     where
         Out: Eq + Hash + PartialEq,
         P: Clone + Parser<'a, &'a str, Out, ParseError<'a>>,
@@ -1139,9 +1142,9 @@ where
                     ))
                     .padded_by(inline_whitespace()),
                 )
-                .map_with(|((), val), e| TestProp {
+                .map_with(|((), val), e| CommonTestProp {
                     span: e.span(),
-                    kind: TestPropKind::Expected(val),
+                    kind: CommonTestPropKind::Expected(val),
                 }),
             helper
                 .parser(
@@ -1155,9 +1158,9 @@ where
                         .map(String::from)
                         .map(DisabledString::new),
                 )
-                .map_with(|((), val), e| TestProp {
+                .map_with(|((), val), e| CommonTestProp {
                     span: e.span(),
-                    kind: TestPropKind::Disabled(val),
+                    kind: CommonTestPropKind::Disabled(val),
                 }),
             helper
                 .parser(
@@ -1165,13 +1168,13 @@ where
                     conditional_term.clone(),
                     ImplementationStatus::property_value_parser(),
                 )
-                .map_with(|((), val), e| TestProp {
+                .map_with(|((), val), e| CommonTestProp {
                     span: e.span(),
-                    kind: TestPropKind::ImplementationStatus(val),
+                    kind: CommonTestPropKind::ImplementationStatus(val),
                 }),
-            tags_parser(helper, conditional_term).map_with(|val, e| TestProp {
+            tags_parser(helper, conditional_term).map_with(|val, e| CommonTestProp {
                 span: e.span(),
-                kind: TestPropKind::Tags(val),
+                kind: CommonTestPropKind::Tags(val),
             }),
         ))
     }
@@ -1239,12 +1242,12 @@ impl TestOutcome {
     }
 }
 
-impl<'a> Properties<'a> for TestProps<TestOutcome> {
-    type ParsedProperty = TestProp<TestOutcome>;
+impl<'a> Properties<'a> for CommonTestProps<TestOutcome> {
+    type ParsedProperty = CommonTestProp<TestOutcome>;
     fn property_parser(
         helper: &mut PropertiesParseHelper<'a>,
     ) -> Boxed<'a, 'a, &'a str, Self::ParsedProperty, ParseError<'a>> {
-        TestProp::property_parser(helper, TestOutcome::parser()).boxed()
+        CommonTestProp::property_parser(helper, TestOutcome::parser()).boxed()
     }
 
     fn add_property(&mut self, prop: Self::ParsedProperty, emitter: &mut Emitter<Rich<'a, char>>) {
@@ -1294,12 +1297,12 @@ impl SubtestOutcome {
     }
 }
 
-impl<'a> Properties<'a> for TestProps<SubtestOutcome> {
-    type ParsedProperty = TestProp<SubtestOutcome>;
+impl<'a> Properties<'a> for CommonTestProps<SubtestOutcome> {
+    type ParsedProperty = CommonTestProp<SubtestOutcome>;
     fn property_parser(
         helper: &mut PropertiesParseHelper<'a>,
     ) -> Boxed<'a, 'a, &'a str, Self::ParsedProperty, ParseError<'a>> {
-        TestProp::property_parser(helper, SubtestOutcome::parser()).boxed()
+        CommonTestProp::property_parser(helper, SubtestOutcome::parser()).boxed()
     }
 
     fn add_property(&mut self, prop: Self::ParsedProperty, emitter: &mut Emitter<Rich<'a, char>>) {
