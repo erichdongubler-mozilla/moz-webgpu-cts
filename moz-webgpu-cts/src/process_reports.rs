@@ -46,6 +46,27 @@ where
     pub reported: NonNormalizedPropertyValue<Expected<Out>>,
 }
 
+pub(crate) trait EntryProps<Out>
+where
+    Out: EnumSetType,
+{
+    fn common_props(&self) -> &CommonTestProps<Out>;
+    fn set_expected(&mut self, props: ExpandedPropertyValue<Expected<Out>>);
+}
+
+impl<Out> EntryProps<Out> for CommonTestProps<Out>
+where
+    Out: EnumSetType,
+{
+    fn common_props(&self) -> &CommonTestProps<Out> {
+        self
+    }
+
+    fn set_expected(&mut self, expected: ExpandedPropertyValue<Expected<Out>>) {
+        self.expected = Some(expected);
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct TestEntry {
     pub entry: Entry<TestOutcome>,
@@ -120,8 +141,8 @@ fn accumulate<Out>(
 /// For subtests, `parent_implementation_status` should be specified so the
 /// parent test's implementation status can be used for filtering.
 #[expect(clippy::type_complexity)]
-fn reconcile<Out>(
-    meta_props: &mut CommonTestProps<Out>,
+fn reconcile<Props, Out>(
+    meta_props: &mut Props,
     reported: NonNormalizedPropertyValue<Expected<Out>>,
     preset: ReportProcessingPreset,
     should_update_expected: &mut dyn FnMut(
@@ -130,10 +151,11 @@ fn reconcile<Out>(
         (Platform, BuildProfile),
     ) -> bool,
 ) where
+    Props: EntryProps<Out>,
     Out: Debug + Default + EnumSetType,
 {
     let reconciled = {
-        let meta_expected = meta_props.expected.unwrap_or_default();
+        let meta_expected = meta_props.common_props().expected.unwrap_or_default();
 
         let resolve: fn(Expected<_>, Option<Expected<_>>) -> _ = match preset {
             ReportProcessingPreset::ResetAllOutcomes => |_meta, rep| rep.unwrap_or_default(),
@@ -149,7 +171,7 @@ fn reconcile<Out>(
 
         ExpandedPropertyValue::from_query(|platform, build_profile| {
             let key = (platform, build_profile);
-            if should_update_expected(meta_props, &reported, key) {
+            if should_update_expected(meta_props.common_props(), &reported, key) {
                 let reported = reported
                     .get(&platform)
                     .and_then(|rep| rep.get(&build_profile))
@@ -160,7 +182,7 @@ fn reconcile<Out>(
             }
         })
     };
-    meta_props.expected = Some(reconciled);
+    meta_props.set_expected(reconciled);
 }
 
 pub(crate) fn process_reports(
