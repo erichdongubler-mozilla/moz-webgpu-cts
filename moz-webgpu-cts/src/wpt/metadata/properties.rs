@@ -12,10 +12,14 @@ use serde::Serialize;
 
 use crate::wpt::metadata::{maybe_collapsed::MaybeCollapsed, BuildProfile, Platform};
 
-pub use self::{disabled_string::DisabledString, expected::Expected};
+pub use self::{
+    disabled_string::DisabledString, expected::Expected,
+    implementation_status::ImplementationStatus,
+};
 
 mod disabled_string;
 mod expected;
+mod implementation_status;
 
 /// A completely flat representation of [`NormalizedPropertyValue`] suitable for byte
 /// representation in memory.

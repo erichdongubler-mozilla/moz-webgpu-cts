@@ -3,8 +3,8 @@ use std::fmt::Debug;
 use enumset::EnumSet;
 
 use crate::wpt::metadata::{
-    properties::{Expected, NonNormalizedPropertyValue},
-    BuildProfile, ImplementationStatus, Platform, SubtestOutcome, TestOutcome, TestProps,
+    properties::{Expected, ImplementationStatus, NonNormalizedPropertyValue},
+    BuildProfile, Platform, SubtestOutcome, TestOutcome, TestProps,
 };
 
 pub(crate) trait ShouldUpdateExpected: Debug {

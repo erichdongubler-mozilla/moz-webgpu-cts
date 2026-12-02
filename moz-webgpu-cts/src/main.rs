@@ -8,9 +8,8 @@ use self::{
     wpt::{
         metadata::{
             self,
-            properties::{ExpandedPropertyValue, Expected},
-            File, ImplementationStatus, Platform, Subtest, SubtestOutcome, Test, TestOutcome,
-            TestProps,
+            properties::{ExpandedPropertyValue, Expected, ImplementationStatus},
+            File, Platform, Subtest, SubtestOutcome, Test, TestOutcome, TestProps,
         },
         path::TestEntryPath,
     },
