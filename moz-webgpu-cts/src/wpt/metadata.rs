@@ -67,10 +67,44 @@ impl metadata::File<'_> for File {
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
+pub struct PreferencesList(Vec<(String, String)>);
+
+impl PreferencesList {
+    pub const IDENT: &str = "prefs";
+
+    pub fn property_value_parser<'a>() -> impl Parser<'a, &'a str, Self, ParseError<'a>> + Clone {
+        group((
+            ascii::ident()
+                .or(one_of("_-").to_slice())
+                .repeated()
+                .at_least(1)
+                .separated_by(just('.'))
+                .to_slice()
+                .map(|s: &str| s.to_owned()),
+            just(':').to(()),
+            any()
+                .and_is(choice((newline().to(()), end().to(()), one_of(",[]").to(()))).not())
+                .repeated()
+                .at_least(1)
+                .to_slice()
+                .map(|s: &str| s.to_owned())
+                .labelled("pref. value"),
+        ))
+        .map(|(key, (), val)| (key, val))
+        .separated_by(just(',').padded_by(inline_whitespace()))
+        .collect()
+        .map(Self)
+        .delimited_by(
+            just('[').padded_by(inline_whitespace()),
+            just(']').padded_by(inline_whitespace()),
+        )
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct FileProps {
     pub disabled: Option<PropertyValue<Expr<Value<'static>>, DisabledString>>,
-    #[expect(clippy::type_complexity)]
-    pub prefs: Option<PropertyValue<Expr<Value<'static>>, Vec<(String, String)>>>,
+    pub prefs: Option<PropertyValue<Expr<Value<'static>>, PreferencesList>>,
     pub tags: Option<PropertyValue<Expr<Value<'static>>, Vec<String>>>,
     pub implementation_status: Option<PropertyValue<Expr<Value<'static>>, ImplementationStatus>>,
 }
@@ -85,34 +119,9 @@ impl<'a> Properties<'a> for FileProps {
 
         let prefs = helper
             .parser(
-                just("prefs").to(()),
+                just(PreferencesList::IDENT).to(()),
                 conditional_term.clone(),
-                group((
-                    ascii::ident()
-                        .or(one_of("_-").to_slice())
-                        .repeated()
-                        .at_least(1)
-                        .separated_by(just('.'))
-                        .to_slice()
-                        .map(|s: &str| s.to_owned()),
-                    just(':').to(()),
-                    any()
-                        .and_is(
-                            choice((newline().to(()), end().to(()), one_of(",[]").to(()))).not(),
-                        )
-                        .repeated()
-                        .at_least(1)
-                        .to_slice()
-                        .map(|s: &str| s.to_owned())
-                        .labelled("pref. value"),
-                ))
-                .map(|(key, (), val)| (key, val))
-                .separated_by(just(',').padded_by(inline_whitespace()))
-                .collect()
-                .delimited_by(
-                    just('[').padded_by(inline_whitespace()),
-                    just(']').padded_by(inline_whitespace()),
-                ),
+                PreferencesList::property_value_parser(),
             )
             .map(|((), prefs)| FileProp::Prefs(prefs));
 
@@ -174,7 +183,9 @@ impl<'a> Properties<'a> for FileProps {
                 implementation_status,
                 ImplementationStatus::IDENT
             ),
-            FileProp::Prefs(new_prefs) => check_dupe_then_insert!(new_prefs, prefs, "prefs"),
+            FileProp::Prefs(new_prefs) => {
+                check_dupe_then_insert!(new_prefs, prefs, PreferencesList::IDENT)
+            }
             FileProp::Tags(new_tags) => check_dupe_then_insert!(new_tags, tags, "tags"),
             FileProp::Disabled(new_is_disabled) => {
                 check_dupe_then_insert!(new_is_disabled, disabled, DISABLED_IDENT)
@@ -487,7 +498,7 @@ const DISABLED_IDENT: &str = "disabled";
 
 #[derive(Clone, Debug)]
 pub enum FileProp {
-    Prefs(PropertyValue<Expr<Value<'static>>, Vec<(String, String)>>),
+    Prefs(PropertyValue<Expr<Value<'static>>, PreferencesList>),
     Tags(PropertyValue<Expr<Value<'static>>, Vec<String>>),
     Disabled(PropertyValue<Expr<Value<'static>>, DisabledString>),
     ImplementationStatus(PropertyValue<Expr<Value<'static>>, ImplementationStatus>),
@@ -577,9 +588,10 @@ fn format_file_properties(props: &FileProps) -> impl Display + '_ {
 
         if let Some(prefs) = prefs {
             write_prop_val(
-                "prefs",
+                PreferencesList::IDENT,
                 prefs,
-                |prefs: &Vec<_>, f| {
+                |prefs: &PreferencesList, f| {
+                    let PreferencesList(prefs) = prefs;
                     let inner = prefs
                         .iter()
                         .map(|(key, val)| lazy_format!("{key}:{val}"))
