@@ -27,15 +27,16 @@ use whippit::{
         extra::ParserExtra,
         input::{Emitter, Input, StrInput},
         prelude::Rich,
-        primitive::{any, choice, end, group, just, one_of},
+        primitive::{any, choice, end, just},
         span::SimpleSpan,
-        text::{ascii, inline_whitespace, keyword, newline},
+        text::{inline_whitespace, keyword, newline},
         Boxed, IterParser, Parser,
     },
 };
 
 use crate::wpt::metadata::properties::{
     DisabledString, ExpandedPropertyValue, Expected, ImplementationStatus, NormalizedPropertyValue,
+    PreferencesList,
 };
 
 #[cfg(test)]
@@ -63,41 +64,6 @@ impl metadata::File<'_> for File {
     fn new(properties: Self::Properties, tests: Self::Tests) -> Self {
         let Tests(tests) = tests;
         Self { properties, tests }
-    }
-}
-
-#[derive(Clone, Debug, Default, Serialize)]
-pub struct PreferencesList(Vec<(String, String)>);
-
-impl PreferencesList {
-    pub const IDENT: &str = "prefs";
-
-    pub fn property_value_parser<'a>() -> impl Parser<'a, &'a str, Self, ParseError<'a>> + Clone {
-        group((
-            ascii::ident()
-                .or(one_of("_-").to_slice())
-                .repeated()
-                .at_least(1)
-                .separated_by(just('.'))
-                .to_slice()
-                .map(|s: &str| s.to_owned()),
-            just(':').to(()),
-            any()
-                .and_is(choice((newline().to(()), end().to(()), one_of(",[]").to(()))).not())
-                .repeated()
-                .at_least(1)
-                .to_slice()
-                .map(|s: &str| s.to_owned())
-                .labelled("pref. value"),
-        ))
-        .map(|(key, (), val)| (key, val))
-        .separated_by(just(',').padded_by(inline_whitespace()))
-        .collect()
-        .map(Self)
-        .delimited_by(
-            just('[').padded_by(inline_whitespace()),
-            just(']').padded_by(inline_whitespace()),
-        )
     }
 }
 

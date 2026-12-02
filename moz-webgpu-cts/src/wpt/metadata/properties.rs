@@ -14,12 +14,13 @@ use crate::wpt::metadata::{maybe_collapsed::MaybeCollapsed, BuildProfile, Platfo
 
 pub use self::{
     disabled_string::DisabledString, expected::Expected,
-    implementation_status::ImplementationStatus,
+    implementation_status::ImplementationStatus, prefs::PreferencesList,
 };
 
 mod disabled_string;
 mod expected;
 mod implementation_status;
+mod prefs;
 
 /// A completely flat representation of [`NormalizedPropertyValue`] suitable for byte
 /// representation in memory.
