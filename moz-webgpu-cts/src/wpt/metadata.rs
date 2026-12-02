@@ -632,6 +632,7 @@ impl metadata::Test<'_> for Test {
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct TestProps {
     pub common: CommonTestProps<TestOutcome>,
+    pub prefs: Option<ExpandedPropertyValue<PreferencesList>>,
 }
 
 impl<'a> Properties<'a> for TestProps {
@@ -639,22 +640,52 @@ impl<'a> Properties<'a> for TestProps {
     fn property_parser(
         helper: &mut PropertiesParseHelper<'a>,
     ) -> Boxed<'a, 'a, &'a str, Self::ParsedProperty, ParseError<'a>> {
-        CommonTestProp::property_parser(helper, TestOutcome::parser())
-            .map(TestProp::Common)
-            .boxed()
+        choice((
+            helper
+                .parser(
+                    just(PreferencesList::IDENT).to(()),
+                    Applicability::property_conditional_parser(),
+                    PreferencesList::property_value_parser(),
+                )
+                .map_with(|((), prefs), e| {
+                    TestProp::TestSpecific(TestSpecificProp {
+                        span: e.span(),
+                        kind: TestSpecificPropKind::Prefs(prefs),
+                    })
+                }),
+            CommonTestProp::property_parser(helper, TestOutcome::parser()).map(TestProp::Common),
+        ))
+        .boxed()
     }
 
     fn add_property(&mut self, prop: Self::ParsedProperty, emitter: &mut Emitter<Rich<'a, char>>) {
-        let Self { common } = self;
+        let Self { common, prefs } = self;
         match prop {
             TestProp::Common(prop) => common.insert(prop, emitter),
+            TestProp::TestSpecific(TestSpecificProp { span, kind }) => match kind {
+                TestSpecificPropKind::Prefs(val) => {
+                    conditional(emitter, span, PreferencesList::IDENT, prefs, val)
+                }
+            },
         }
     }
 }
 
 #[derive(Clone, Debug)]
+pub enum TestSpecificPropKind {
+    Prefs(PropertyValue<Applicability, PreferencesList>),
+}
+
+#[derive(Clone, Debug)]
+pub struct TestSpecificProp {
+    pub span: SimpleSpan,
+    pub kind: TestSpecificPropKind,
+}
+
+#[derive(Clone, Debug)]
 pub enum TestProp {
     Common(CommonTestProp<TestOutcome>),
+    TestSpecific(TestSpecificProp),
 }
 
 #[derive(Default)]
@@ -735,8 +766,17 @@ fn format_test<'a>(name: &'a SectionHeader, test: &'a Test) -> impl Display + 'a
 }
 
 fn format_test_properties(indentation: u8, property: &TestProps) -> impl Display + '_ {
-    let TestProps { common } = property;
-    format_common_test_properties(indentation, common)
+    let TestProps { common, prefs } = property;
+    make_lazy_format!(|f| {
+        let indent = indent(indentation);
+        let prefs = make_lazy_format!(|f| if let Some(prefs) = prefs {
+            write_normalized(f, &indent, PreferencesList::IDENT, prefs.clone())
+        } else {
+            Ok(())
+        });
+        let common = format_common_test_properties(indentation, common);
+        write!(f, "{prefs}{common}")
+    })
 }
 
 fn format_common_test_properties<Out>(
