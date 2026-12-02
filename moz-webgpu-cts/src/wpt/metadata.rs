@@ -747,11 +747,7 @@ where
     Out: Default + Display + EnumSetType + Eq + PartialEq,
 {
     make_lazy_format!(|f| {
-        let indent = make_lazy_format!(|f| write!(
-            f,
-            "{}",
-            repeat_n("", usize::from(indentation) + 1).join_with("  ")
-        ));
+        let indent = indent(indentation);
         let CommonTestProps {
             disabled,
             expected,
@@ -797,6 +793,14 @@ where
 
         Ok(())
     })
+}
+
+fn indent(indentation: u8) -> impl Display + 'static {
+    make_lazy_format!(|f| write!(
+        f,
+        "{}",
+        repeat_n("", usize::from(indentation) + 1).join_with("  ")
+    ))
 }
 
 fn write_normalized<T>(
