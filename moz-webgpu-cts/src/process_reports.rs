@@ -122,8 +122,9 @@ fn accumulate<Out>(
 #[expect(clippy::type_complexity)]
 fn reconcile<Out>(
     meta_props: &mut TestProps<Out>,
-    reported: NonNormalizedPropertyValue<Expected<Out>>,
+    mut reported: NonNormalizedPropertyValue<Expected<Out>>,
     preset: ReportProcessingPreset,
+    has_linux_gpu_type: bool,
     should_update_expected: &mut dyn FnMut(
         &TestProps<Out>,
         &NonNormalizedPropertyValue<Expected<Out>>,
@@ -134,6 +135,22 @@ fn reconcile<Out>(
 {
     let reconciled = {
         let meta_expected = meta_props.expected.unwrap_or_default();
+
+        // Legacy batches described Linux as a whole. Preserve that behavior unless the
+        // metadata already distinguishes the two workers for this build profile.
+        if !has_linux_gpu_type {
+            if let Some(linux) = reported.get(&Platform::Linux) {
+                let shared = linux
+                    .iter()
+                    .filter_map(|(&profile, &result)| {
+                        (meta_expected[(Platform::Linux, profile)]
+                            == meta_expected[(Platform::LinuxHardware, profile)])
+                            .then_some((profile, result))
+                    })
+                    .collect();
+                reported.insert(Platform::LinuxHardware, shared);
+            }
+        }
 
         let resolve: fn(Expected<_>, Option<Expected<_>>) -> _ = match preset {
             ReportProcessingPreset::ResetAllOutcomes => |_meta, rep| rep.unwrap_or_default(),
@@ -335,6 +352,7 @@ pub(crate) fn process_reports(
             let _ = sender.send(res);
         });
 
+    let mut has_linux_gpu_type = false;
     for res in exec_reports_receiver {
         let (path, exec_report) = res?;
 
@@ -351,9 +369,11 @@ pub(crate) fn process_reports(
                 RunInfo {
                     platform,
                     build_profile,
+                    has_linux_gpu_type: typed_linux,
                 },
             entries,
         } = exec_report;
+        has_linux_gpu_type |= typed_linux;
 
         for entry in entries {
             let TestExecutionEntry { test_name, result } = entry;
@@ -543,6 +563,7 @@ pub(crate) fn process_reports(
                 &mut properties,
                 test_reported,
                 preset,
+                has_linux_gpu_type,
                 &mut |meta_props, reported, key| {
                     let (platform, build_profile) = key;
                     (match on_skip_only {
@@ -592,6 +613,7 @@ pub(crate) fn process_reports(
                         &mut subtest_properties,
                         subtest_reported,
                         preset,
+                        has_linux_gpu_type,
                         &mut |meta_props, reported, key| {
                             should_update_expected.subtest(meta_props, reported, &properties, key)
                         },
@@ -664,4 +686,85 @@ pub(crate) fn process_reports(
     });
 
     Ok(files)
+}
+
+#[test]
+fn linux_gpu_reports() {
+    use crate::wpt::metadata::{format_file, ImplementationStatus};
+    use should_update_expected::ImplementationStatusFilter;
+    use whippit::reexport::chumsky::Parser;
+
+    let process = |reports: &[&str], previous: Option<&str>| {
+        let checkout = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let meta_files_by_path = previous
+            .into_iter()
+            .map(|text| {
+                let path =
+                    checkout.join("testing/web-platform/mozilla/meta/webgpu/cts.https.html.ini");
+                let file = File::parser().parse(text).into_result().unwrap();
+                (Arc::new(path), file)
+            })
+            .collect();
+        let files = process_reports(ProcessReportsArgs {
+            browser: Browser::Firefox,
+            checkout,
+            exec_report_paths: reports
+                .iter()
+                .map(|r| checkout.join("tests/reports").join(r))
+                .collect(),
+            preset: ReportProcessingPreset::ResetContradictoryOutcomes,
+            should_update_expected: &mut ImplementationStatusFilter {
+                allowed: ImplementationStatus::Implementing.into(),
+            },
+            meta_files_by_path,
+            on_skip_only: OnSkipOnly::Reconcile,
+        })
+        .unwrap_or_else(|_| panic!("failed to process {reports:?}"));
+        assert_eq!(files.len(), 1);
+        let file = files.into_values().next().unwrap();
+        let text = format_file(&file).to_string();
+        let parsed = File::parser().parse(&text).into_result().unwrap();
+        assert_eq!(format_file(&parsed).to_string(), text);
+        text
+    };
+
+    let split = process(&["none-opt-PASS.json", "hardware-opt-FAIL.json"], None);
+    assert_eq!(
+        split,
+        r#"[cts.https.html?q=webgpu:example:test:*]
+  [example]
+    expected:
+      if not (os == "linux"): PASS
+      if os == "linux" and gpu_type == "hardware" and not debug: FAIL
+"#
+    );
+
+    let legacy = process(&["legacy-opt-FAIL.json"], None);
+    assert_eq!(
+        legacy,
+        r#"[cts.https.html?q=webgpu:example:test:*]
+  [example]
+    expected:
+      if os == "linux" and not debug: FAIL
+"#
+    );
+
+    // A report for one worker must leave the other's previous result alone.
+    assert_eq!(process(&["none-opt-PASS.json"], Some(&legacy)), split);
+    assert_eq!(process(&["hardware-opt-FAIL.json"], Some(&split)), split);
+    assert_eq!(
+        process(&["legacy-opt-FAIL.json", "hardware-opt-FAIL.json"], None),
+        legacy
+    );
+
+    // In a mixed batch, the legacy and `none` workers can still be intermittent.
+    let intermittent = process(
+        &[
+            "legacy-opt-FAIL.json",
+            "none-opt-PASS.json",
+            "hardware-opt-FAIL.json",
+        ],
+        None,
+    );
+    assert!(intermittent.contains(r#"gpu_type == "none" and not debug: [PASS, FAIL]"#));
 }

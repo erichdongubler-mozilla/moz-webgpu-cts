@@ -353,10 +353,10 @@ fn expanded_expected_is_tiny() {
     use crate::metadata::{SubtestOutcome, TestOutcome};
     use std::mem::size_of;
 
-    assert_eq!(size_of::<ExpandedPropertyValue<Expected<TestOutcome>>>(), 6);
+    assert_eq!(size_of::<ExpandedPropertyValue<Expected<TestOutcome>>>(), 8);
     assert_eq!(
         size_of::<ExpandedPropertyValue<Expected<SubtestOutcome>>>(),
-        6
+        8
     );
 }
 

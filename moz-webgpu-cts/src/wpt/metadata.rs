@@ -218,19 +218,20 @@ fn tags_parser<'a, T>(
             tag_ident
                 .map(|i: &str| i.to_owned())
                 .separated_by(just(',').padded_by(inline_whitespace()))
-                .collect()
+                .collect::<Vec<_>>()
                 .delimited_by(
                     just('[').padded_by(inline_whitespace()),
                     just(']').padded_by(inline_whitespace()),
-                )
-                .validate(|idents: Vec<_>, e, emitter| {
-                    if idents.is_empty() {
-                        emitter.emit(Rich::custom(e.span(), "no tags specified"));
-                    }
-                    idents
-                }),
+                ),
         )
-        .map(|((), tags)| tags)
+        .validate(|((), tags), e, emitter| {
+            // A conditional can explicitly select the default empty list, e.g.
+            // for non-Linux workers before a Linux-only gpu_type check.
+            if matches!(&tags, PropertyValue::Unconditional(tags) if tags.is_empty()) {
+                emitter.emit(Rich::custom(e.span(), "no tags specified"));
+            }
+            tags
+        })
 }
 
 #[test]
@@ -339,7 +340,7 @@ fn file_props() {
             ),
         ),
         errs: [
-            no tags specified at 6..8,
+            no tags specified at 0..8,
         ],
     }
     "###
@@ -843,14 +844,26 @@ where
                 MaybeCollapsed::Expanded(by_platform) => {
                     writeln!(f, "{ident}:")?;
                     debug_assert!(!by_platform.is_empty());
-                    for (platform, t) in by_platform {
-                        let platform = {
-                            let platform_str = match platform {
-                                Platform::Windows => "win",
-                                Platform::Linux => "linux",
-                                Platform::MacOs => "mac",
-                            };
-                            make_lazy_format!(|f| write!(f, "os == {platform_str:?}"))
+                    use Platform::{Linux, LinuxHardware, MacOs, Windows};
+                    let split_linux = by_platform[&Linux] != by_platform[&LinuxHardware];
+                    // wptrunner evaluates both sides of `and`. Non-Linux workers lack
+                    // `gpu_type`, so resolve their values before testing that variable.
+                    let order: &[Platform] = if split_linux {
+                        &[Windows, MacOs, Linux, LinuxHardware]
+                    } else {
+                        &[Windows, Linux, MacOs]
+                    };
+                    for platform in order {
+                        let t = &by_platform[platform];
+                        let platform = match platform {
+                            Windows => r#"os == "win""#,
+                            MacOs => r#"os == "mac""#,
+                            Linux if !split_linux => r#"os == "linux""#,
+                            Linux => {
+                                writeln!(f, r#"{if} not (os == "linux"): {}"#, T::default())?;
+                                r#"os == "linux" and gpu_type == "none""#
+                            }
+                            LinuxHardware => r#"os == "linux" and gpu_type == "hardware""#,
                         };
                         match t {
                             MaybeCollapsed::Collapsed(t) => {
@@ -921,8 +934,27 @@ where
 #[derive(Clone, Copy, Debug, Enum, Exhaust, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 pub enum Platform {
     Windows,
+    /// The original Linux workers (`gpu_type == "none"` in the Try reports).
     Linux,
+    /// Linux workers with a physical GPU (`gpu_type == "hardware"`).
+    LinuxHardware,
     MacOs,
+}
+
+impl Platform {
+    // The worker configuration reported by Firefox, not the WebGPU adapter selected at runtime.
+    // See https://bugzilla.mozilla.org/show_bug.cgi?id=1978107#c28.
+    pub(crate) fn from_linux_gpu_type(kind: &str) -> Result<Self, String> {
+        match kind {
+            "none" => Ok(Self::Linux),
+            "hardware" => Ok(Self::LinuxHardware),
+            _ => Err(format!("unsupported Linux `gpu_type` {kind:?}")),
+        }
+    }
+
+    fn is_linux(self) -> bool {
+        matches!(self, Self::Linux | Self::LinuxHardware)
+    }
 }
 
 /// The subset of browser build profiles can be handled by `moz-webgpu-cts`. Part of
@@ -998,20 +1030,12 @@ where
                     } else {
                         let fallback = fallback.unwrap_or_default();
                         ExpandedPropertyValue::from_query(|p, bp| {
-                            let mut matched = None;
-
-                            for (applicability, val) in &*conditions {
-                                let Applicability {
-                                    platform,
-                                    build_profile,
-                                } = applicability;
-                                if platform.as_ref().is_none_or(|p2| *p2 == p)
-                                    && build_profile.as_ref().is_none_or(|bp2| *bp2 == bp)
-                                {
-                                    matched = Some(val.clone());
-                                }
-                            }
-                            matched.unwrap_or(fallback.clone())
+                            // Like wptrunner, take the first matching rule. In particular,
+                            // an OS-specific rule precedes the non-Linux default.
+                            conditions
+                                .iter()
+                                .find(|(condition, _)| condition.matches(p, bp))
+                                .map_or_else(|| fallback.clone(), |(_, value)| value.clone())
                         })
                     }
                 }
@@ -1043,8 +1067,90 @@ where
 /// [`ExpandedPropertyValue`], significant performance gains are possible.
 #[derive(Clone, Debug, Default)]
 pub struct Applicability {
-    pub platform: Option<Platform>,
+    platform: PlatformFilter,
     pub build_profile: Option<BuildProfile>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum PlatformFilter {
+    #[default]
+    All,
+    Linux,
+    NonLinux,
+    Only(Platform),
+}
+
+impl Applicability {
+    fn matches(&self, platform: Platform, profile: BuildProfile) -> bool {
+        self.build_profile.is_none_or(|bp| bp == profile)
+            && match self.platform {
+                PlatformFilter::All => true,
+                PlatformFilter::Linux => platform.is_linux(),
+                PlatformFilter::NonLinux => !platform.is_linux(),
+                PlatformFilter::Only(p) => platform == p,
+            }
+    }
+
+    fn add_term(&mut self, expr: &Expr<Value<'_>>) -> Result<(), String> {
+        if let Expr::And(left, right) = expr {
+            self.add_term(left)?;
+            return self.add_term(right);
+        }
+        let (term, negated) = match expr {
+            Expr::Not(inner) => (&**inner, true),
+            _ => (expr, false),
+        };
+        match term {
+            Expr::Value(Value::Variable(var)) if var == "debug" => {
+                let profile = if negated {
+                    BuildProfile::Optimized
+                } else {
+                    BuildProfile::Debug
+                };
+                if self.build_profile.replace(profile).is_some() {
+                    return Err("multiple `debug` conditions specified".into());
+                }
+                Ok(())
+            }
+            Expr::Eq(lhs, rhs) => {
+                let (
+                    Expr::Value(Value::Variable(var)),
+                    Expr::Value(Value::Literal(Literal::String(lit))),
+                ) = (&**lhs, &**rhs)
+                else {
+                    return Err("expected a variable compared to a string".into());
+                };
+                match (var.as_ref(), lit.as_ref(), negated) {
+                    ("os", "linux", true) => self.set_platform(PlatformFilter::NonLinux),
+                    ("os", "linux", false) => self.set_platform(PlatformFilter::Linux),
+                    ("os", "mac", false) => {
+                        self.set_platform(PlatformFilter::Only(Platform::MacOs))
+                    }
+                    ("os", "win", false) => {
+                        self.set_platform(PlatformFilter::Only(Platform::Windows))
+                    }
+                    ("os", _, false) => Err(format!("unrecognized WebGPU `os` {lit:?}")),
+                    ("gpu_type", kind, false) => {
+                        if self.platform != PlatformFilter::Linux {
+                            return Err(r#"`gpu_type` requires a preceding `os == "linux"` and can only appear once"#.into());
+                        }
+                        self.platform = PlatformFilter::Only(Platform::from_linux_gpu_type(kind)?);
+                        Ok(())
+                    }
+                    _ => Err(format!("unsupported WebGPU condition for {var:?}")),
+                }
+            }
+            _ => Err("unsupported WebGPU condition".into()),
+        }
+    }
+
+    fn set_platform(&mut self, platform: PlatformFilter) -> Result<(), String> {
+        if self.platform != PlatformFilter::All {
+            return Err("multiple `os` conditions specified".into());
+        }
+        self.platform = platform;
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1079,116 +1185,12 @@ where
         Out: Eq + Hash + PartialEq,
         P: Clone + Parser<'a, &'a str, Out, ParseError<'a>>,
     {
-        let conditional_term = Expr::parser(Value::parser()).validate(|prop_val, e, emitter| {
-            let mut acc = Applicability::default();
-            let try_match_var =
-                |acc: &mut Applicability, val: &_, inverted: bool, emitter: &mut Emitter<_>| {
-                    match val {
-                        Value::Variable(var_name) if var_name == "debug" => {
-                            let build_profile = if inverted {
-                                BuildProfile::Optimized
-                            } else {
-                                BuildProfile::Debug
-                            };
-                            if let Some(_old) = acc.build_profile.replace(build_profile) {
-                                emitter.emit(Rich::custom(
-                                    e.span(),
-                                    "multiple `debug` conditions specified, discarding oldest",
-                                ))
-                            }
-                        }
-                        _ => {
-                            emitter.emit(Rich::custom(
-                                e.span(),
-                                format!(
-                                    concat!(
-                                        "{:?} is not a variable evaluatable with ",
-                                        "tests and subtests for WebGPU's purposes, discarding"
-                                    ),
-                                    e.slice()
-                                ),
-                            ));
-                        }
-                    }
-                };
-
-            let try_match_eq =
-                |acc: &mut Applicability, lhs: &_, rhs: &_, emitter: &mut Emitter<_>| match (
-                    lhs, rhs,
-                ) {
-                    (
-                        Expr::Value(Value::Variable(var)),
-                        Expr::Value(Value::Literal(Literal::String(lit))),
-                    ) if var == "os" => {
-                        let platform = match &**lit {
-                            "mac" => Some(Platform::MacOs),
-                            "linux" => Some(Platform::Linux),
-                            "win" => Some(Platform::Windows),
-                            _ => None,
-                        };
-                        if let Some(platform) = platform {
-                            if let Some(_old) = acc.platform.replace(platform) {
-                                emitter.emit(Rich::custom(
-                                    e.span(),
-                                    "multiple `os` conditions specified, discarding oldest",
-                                ))
-                            }
-                        } else {
-                            emitter.emit(Rich::custom(
-                                e.span(),
-                                format!(
-                                    "{lit:?}{}",
-                                    concat!(
-                                        " is not an `os` that the WebGPU ",
-                                        "team recognizes, discarding"
-                                    )
-                                ),
-                            ))
-                        }
-                    }
-                    _ => emitter.emit(Rich::custom(
-                        e.span(),
-                        format!(
-                            "{:?}{}",
-                            concat!(
-                                " is not an comparison evaluatable ",
-                                "for WebGPU's purposes, discarding"
-                            ),
-                            e.slice()
-                        ),
-                    )),
-                };
-            match &prop_val {
-                Expr::Value(v) => try_match_var(&mut acc, v, false, emitter),
-                Expr::And(lhs, rhs) => {
-                    for term in [lhs, rhs] {
-                        match &**term {
-                            Expr::Value(v) => try_match_var(&mut acc, v, false, emitter),
-                            Expr::And(_, _) => emitter.emit(Rich::custom(
-                                e.span(),
-                                "`and` clauses too deep here, discarding",
-                            )),
-                            Expr::Not(term) => match &**term {
-                                Expr::Value(v) => try_match_var(&mut acc, v, true, emitter),
-                                _ => emitter.emit(Rich::custom(
-                                    e.span(),
-                                    "conditional clause inside `not` too deep here, discarding",
-                                )),
-                            },
-                            Expr::Eq(lhs, rhs) => try_match_eq(&mut acc, &**lhs, &**rhs, emitter),
-                        }
-                    }
-                }
-                Expr::Not(term) => match &**term {
-                    Expr::Value(v) => try_match_var(&mut acc, v, true, emitter),
-                    _ => emitter.emit(Rich::custom(
-                        e.span(),
-                        "conditional clause inside `not` too deep here, discarding",
-                    )),
-                },
-                Expr::Eq(lhs, rhs) => try_match_eq(&mut acc, &**lhs, &**rhs, emitter),
-            };
-            acc
+        let conditional_term = Expr::parser(Value::parser()).validate(|expr, e, emitter| {
+            let mut condition = Applicability::default();
+            if let Err(message) = condition.add_term(&expr) {
+                emitter.emit(Rich::custom(e.span(), message));
+            }
+            condition
         });
         choice((
             helper
@@ -1391,6 +1393,53 @@ where
 }
 
 #[test]
+fn linux_gpu_conditions() {
+    let source = r#"[test]
+  expected:
+    if os == "win": TIMEOUT
+    if os == "linux" and gpu_type == "hardware" and debug: ERROR
+    if os == "linux": FAIL
+  tags:
+    if os == "linux" and gpu_type == "hardware": [hw]
+  [subtest]
+    disabled:
+      if os == "linux" and not debug and gpu_type == "none": reason
+"#;
+    let parsed = File::parser().parse(source).into_result().unwrap();
+    let test = parsed.tests.values().next().unwrap();
+    let expected = test.properties.expected.unwrap();
+    use BuildProfile::{Debug, Optimized};
+    use Platform::{Linux, LinuxHardware, MacOs, Windows};
+    assert_eq!(expected[(Linux, Debug)], TestOutcome::Fail);
+    assert_eq!(expected[(LinuxHardware, Debug)], TestOutcome::Error);
+    assert_eq!(expected[(LinuxHardware, Optimized)], TestOutcome::Fail);
+    assert_eq!(expected[(MacOs, Debug)], TestOutcome::Ok);
+    assert_eq!(expected[(Windows, Debug)], TestOutcome::Timeout);
+
+    let text = format_file(&parsed).to_string();
+    let reread = File::parser().parse(&text).into_result().unwrap();
+    let round_trip = reread.tests.values().next().unwrap();
+    assert_eq!(round_trip.properties, test.properties);
+    assert_eq!(
+        round_trip.subtests.values().next().unwrap().properties,
+        test.subtests.values().next().unwrap().properties
+    );
+}
+
+#[test]
+fn invalid_gpu_conditions() {
+    for condition in [
+        r#"gpu_type == "hardware""#,
+        r#"os == "win" and gpu_type == "hardware""#,
+        r#"os == "linux" and gpu_type == "typo""#,
+        r#"os == "linux" and gpu_type == "none" and gpu_type == "hardware""#,
+    ] {
+        let input = format!("[test]\n  expected:\n    if {condition}: FAIL\n");
+        assert!(File::parser().parse(&input).has_errors(), "{condition}");
+    }
+}
+
+#[test]
 fn test_sample_exps() {
     let parser = || newline().ignore_then(File::parser());
 
@@ -1521,6 +1570,14 @@ r#"
                                                         Pass,
                                                     ],
                                                 },
+                                                LinuxHardware: {
+                                                    Debug: [
+                                                        Pass,
+                                                    ],
+                                                    Optimized: [
+                                                        Pass,
+                                                    ],
+                                                },
                                                 MacOs: {
                                                     Debug: [
                                                         Pass,
@@ -1595,6 +1652,16 @@ r#"
                                                     Fail,
                                                 ],
                                             },
+                                            LinuxHardware: {
+                                                Debug: [
+                                                    Pass,
+                                                    Fail,
+                                                ],
+                                                Optimized: [
+                                                    Pass,
+                                                    Fail,
+                                                ],
+                                            },
                                             MacOs: {
                                                 Debug: [
                                                     Pass,
@@ -1657,6 +1724,14 @@ r#"
                                             Ok,
                                         ],
                                     },
+                                    LinuxHardware: {
+                                        Debug: [
+                                            Ok,
+                                        ],
+                                        Optimized: [
+                                            Ok,
+                                        ],
+                                    },
                                     MacOs: {
                                         Debug: [
                                             Ok,
@@ -1687,6 +1762,14 @@ r#"
                                                 ],
                                             },
                                             Linux: {
+                                                Debug: [
+                                                    Pass,
+                                                ],
+                                                Optimized: [
+                                                    Pass,
+                                                ],
+                                            },
+                                            LinuxHardware: {
                                                 Debug: [
                                                     Pass,
                                                 ],
@@ -1755,6 +1838,14 @@ r#"
                                                 ],
                                             },
                                             Linux: {
+                                                Debug: [
+                                                    Fail,
+                                                ],
+                                                Optimized: [
+                                                    Fail,
+                                                ],
+                                            },
+                                            LinuxHardware: {
                                                 Debug: [
                                                     Fail,
                                                 ],
@@ -1831,6 +1922,14 @@ r#"
                                                     Fail,
                                                 ],
                                             },
+                                            LinuxHardware: {
+                                                Debug: [
+                                                    Fail,
+                                                ],
+                                                Optimized: [
+                                                    Fail,
+                                                ],
+                                            },
                                             MacOs: {
                                                 Debug: [
                                                     Timeout,
@@ -1898,6 +1997,14 @@ r#"
                                                     Pass,
                                                 ],
                                             },
+                                            LinuxHardware: {
+                                                Debug: [
+                                                    Pass,
+                                                ],
+                                                Optimized: [
+                                                    Pass,
+                                                ],
+                                            },
                                             MacOs: {
                                                 Debug: [
                                                     Fail,
@@ -1951,6 +2058,16 @@ r#"
                                         ],
                                     },
                                     Linux: {
+                                        Debug: [
+                                            Pass,
+                                            Fail,
+                                        ],
+                                        Optimized: [
+                                            Pass,
+                                            Fail,
+                                        ],
+                                    },
+                                    LinuxHardware: {
                                         Debug: [
                                             Pass,
                                             Fail,
@@ -2024,6 +2141,16 @@ r#"
                                             Timeout,
                                         ],
                                     },
+                                    LinuxHardware: {
+                                        Debug: [
+                                            Pass,
+                                            Timeout,
+                                        ],
+                                        Optimized: [
+                                            Pass,
+                                            Timeout,
+                                        ],
+                                    },
                                     MacOs: {
                                         Debug: [
                                             Pass,
@@ -2052,6 +2179,16 @@ r#"
                                         ],
                                     },
                                     Linux: {
+                                        Debug: [
+                                            "webgpu",
+                                            "webgpu-long",
+                                        ],
+                                        Optimized: [
+                                            "webgpu",
+                                            "webgpu-long",
+                                        ],
+                                    },
+                                    LinuxHardware: {
                                         Debug: [
                                             "webgpu",
                                             "webgpu-long",
@@ -2126,6 +2263,14 @@ r#"
                                                     "@False",
                                                 ),
                                             },
+                                            LinuxHardware: {
+                                                Debug: DisabledString(
+                                                    "@False",
+                                                ),
+                                                Optimized: DisabledString(
+                                                    "@False",
+                                                ),
+                                            },
                                             MacOs: {
                                                 Debug: DisabledString(
                                                     "@False",
@@ -2193,6 +2338,14 @@ r#"
                                                     "https://bugzilla.mozilla.org/show_bug.cgi?id=1234567",
                                                 ),
                                             },
+                                            LinuxHardware: {
+                                                Debug: DisabledString(
+                                                    "https://bugzilla.mozilla.org/show_bug.cgi?id=1234567",
+                                                ),
+                                                Optimized: DisabledString(
+                                                    "https://bugzilla.mozilla.org/show_bug.cgi?id=1234567",
+                                                ),
+                                            },
                                             MacOs: {
                                                 Debug: DisabledString(
                                                     "https://bugzilla.mozilla.org/show_bug.cgi?id=1234567",
@@ -2246,6 +2399,14 @@ r#"
                                         ),
                                     },
                                     Linux: {
+                                        Debug: DisabledString(
+                                            "true",
+                                        ),
+                                        Optimized: DisabledString(
+                                            "@False",
+                                        ),
+                                    },
+                                    LinuxHardware: {
                                         Debug: DisabledString(
                                             "true",
                                         ),
