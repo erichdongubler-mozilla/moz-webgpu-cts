@@ -40,7 +40,6 @@ use itertools::Itertools;
 use joinery::JoinableIterator;
 use lazy_format::{lazy_format, make_lazy_format};
 use miette::{miette, Diagnostic, IntoDiagnostic, NamedSource, Report, SourceSpan, WrapErr};
-use path_dsl::path;
 use process_reports::{
     should_update_expected::{self, ShouldUpdateExpected},
     ProcessReportsArgs,
@@ -1112,10 +1111,8 @@ fn read_and_parse_all_metadata(
     checkout: &Path,
 ) -> impl Iterator<Item = Result<(Arc<PathBuf>, metadata::File), AlreadyReportedToCommandline>> {
     let webgpu_cts_meta_parent_dir = match browser {
-        Browser::Firefox => {
-            path!(&checkout | "testing" | "web-platform" | "mozilla" | "meta" | "webgpu")
-        }
-        Browser::Servo => path!(&checkout | "tests" | "wpt" | "webgpu" | "meta" | "webgpu"),
+        Browser::Firefox => checkout.join("testing/web-platform/mozilla/meta/webgpu"),
+        Browser::Servo => checkout.join("tests/wpt/webgpu/meta/webgpu"),
     };
 
     let raw_metadata_files = read_files_at(checkout, &webgpu_cts_meta_parent_dir, "**/*.ini");
