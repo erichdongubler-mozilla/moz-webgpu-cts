@@ -8,7 +8,7 @@ use self::{
     wpt::{
         metadata::{
             self,
-            properties::{ExpandedPropertyValue, Expected},
+            properties::{DisabledString, ExpandedPropertyValue, Expected},
             File, ImplementationStatus, Platform, Subtest, SubtestOutcome, Test, TestOutcome,
             TestProps,
         },
@@ -94,6 +94,11 @@ enum Subcommand {
     },
     /// Adjust expected test outcomes in metadata, optionally using `wptreport.json` reports from
     /// CI runs covering your browser's implementation of WebGPU.
+    ///
+    /// Linux reports can distinguish workers via `run_info.gpu_type` (`none` or `hardware`).
+    /// In a mixed batch, untagged reports count as `none`. With only legacy reports, common
+    /// Linux expectations stay shared. To run tests with split expectations, Linux wptrunner
+    /// must supply `gpu_type`.
     ///
     /// As your browser's behavior changes, one generally expects CTS test outcomes to change. When
     /// you are testing your own changes in CI, you can use this subcommand to update expected
@@ -476,57 +481,7 @@ fn run(cli: Cli) -> ExitCode {
                 subtests_with_timeouts_by_test: SubtestByTestSet,
             }
 
-            #[derive(Clone, Debug, Default)]
-            struct Analysis {
-                windows: PerPlatformAnalysis,
-                linux: PerPlatformAnalysis,
-                mac_os: PerPlatformAnalysis,
-            }
-
-            impl Analysis {
-                pub fn for_each_platform_mut<F>(&mut self, mut f: F)
-                where
-                    F: FnMut(&mut PerPlatformAnalysis),
-                {
-                    let Self {
-                        windows,
-                        linux,
-                        mac_os,
-                    } = self;
-                    for analysis in [windows, linux, mac_os] {
-                        f(analysis)
-                    }
-                }
-
-                pub fn for_each_platform<F>(&self, mut f: F)
-                where
-                    F: FnMut(Platform, &PerPlatformAnalysis),
-                {
-                    let Self {
-                        windows,
-                        linux,
-                        mac_os,
-                    } = self;
-                    for (platform, analysis) in [
-                        (Platform::Windows, windows),
-                        (Platform::Linux, linux),
-                        (Platform::MacOs, mac_os),
-                    ] {
-                        f(platform, analysis)
-                    }
-                }
-
-                pub fn for_platform_mut<F>(&mut self, platform: Platform, mut f: F)
-                where
-                    F: FnMut(&mut PerPlatformAnalysis),
-                {
-                    match platform {
-                        Platform::Windows => f(&mut self.windows),
-                        Platform::Linux => f(&mut self.linux),
-                        Platform::MacOs => f(&mut self.mac_os),
-                    }
-                }
-            }
+            type Analysis = enum_map::EnumMap<Platform, PerPlatformAnalysis>;
 
             let test_count = u64::try_from(tests_by_name.len()).unwrap();
             let subtest_count = tests_by_name
@@ -554,13 +509,19 @@ fn run(cli: Cli) -> ExitCode {
 
                 let test_name = Arc::new(test_name);
 
-                if disabled.is_some_and(|d| d.iter().any(|(_, val)| val.is_disabled())) {
-                    analysis.for_each_platform_mut(|analysis| {
-                        analysis
-                            .tests_with_disabled_or_skip
-                            .perma
-                            .insert(test_name.clone());
-                    })
+                let record_disabled =
+                    |analysis: &mut Analysis, disabled: &ExpandedPropertyValue<DisabledString>| {
+                        for ((platform, _), value) in disabled.iter() {
+                            if value.is_disabled() {
+                                analysis[platform]
+                                    .tests_with_disabled_or_skip
+                                    .perma
+                                    .insert(test_name.clone());
+                            }
+                        }
+                    };
+                if let Some(disabled) = &disabled {
+                    record_disabled(&mut analysis, disabled);
                 }
 
                 fn insert_in_test_set<Out>(
@@ -656,7 +617,7 @@ fn run(cli: Cli) -> ExitCode {
                     let apply_to_specific_platforms =
                         |analysis: &mut Analysis, platform, expected| {
                             analyze_test_outcome(&test_name, expected, |f| {
-                                analysis.for_platform_mut(platform, f)
+                                f(&mut analysis[platform])
                             })
                         };
 
@@ -677,12 +638,8 @@ fn run(cli: Cli) -> ExitCode {
                         tags: _,
                     } = properties;
 
-                    if disabled.is_some_and(|d| d.iter().any(|(_, val)| val.is_disabled())) {
-                        analysis
-                            .windows
-                            .tests_with_disabled_or_skip
-                            .perma
-                            .insert(test_name.clone());
+                    if let Some(disabled) = &disabled {
+                        record_disabled(&mut analysis, disabled);
                     }
 
                     if let Some(expected) = expected {
@@ -724,7 +681,7 @@ fn run(cli: Cli) -> ExitCode {
                         let apply_to_specific_platforms =
                             |analysis: &mut Analysis, platform, expected| {
                                 analyze_subtest_outcome(&test_name, &subtest_name, expected, |f| {
-                                    analysis.for_platform_mut(platform, f)
+                                    f(&mut analysis[platform])
                                 })
                             };
 
@@ -736,7 +693,7 @@ fn run(cli: Cli) -> ExitCode {
             }
             log::info!("finished analysis, printing to `stdout`…");
             println!("Total: {test_count} test(s), {subtest_count} subtest(s)");
-            analysis.for_each_platform(|platform, analysis| {
+            for (platform, analysis) in &analysis {
                 let show_zero_count_item = match on_zero_item {
                     OnZeroItem::Show => true,
                     OnZeroItem::Hide => false,
@@ -931,7 +888,7 @@ fn run(cli: Cli) -> ExitCode {
                 ];
                 let sections = sections.iter().filter_map(Option::as_ref).join_with("");
                 println!("{platform:?}:{sections}")
-            });
+            }
             println!("Full analysis: {analysis:#?}");
             ExitCode::SUCCESS
         }

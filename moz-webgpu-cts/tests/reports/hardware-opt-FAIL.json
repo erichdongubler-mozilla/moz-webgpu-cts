@@ -1,0 +1,21 @@
+{
+  "run_info": {
+    "os": "linux",
+    "processor": "x86_64",
+    "debug": false,
+    "version": "Ubuntu 24.04",
+    "gpu_type": "hardware"
+  },
+  "results": [
+    {
+      "test": "/_mozilla/webgpu/cts.https.html?q=webgpu:example:test:*",
+      "status": "OK",
+      "subtests": [
+        {
+          "name": "example",
+          "status": "FAIL"
+        }
+      ]
+    }
+  ]
+}
