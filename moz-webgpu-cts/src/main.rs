@@ -132,6 +132,9 @@ enum Subcommand {
     Triage {
         #[clap(value_enum, long, default_value_t = Default::default())]
         on_zero_item: OnZeroItem,
+        /// Also print the full analysis that the summary is derived from.
+        #[clap(long)]
+        full_analysis: bool,
     },
     /// Set `implementation-status` properties to `backlog` or `implementing` based on a
     /// given `criteria`, allowing changes only in the permitted `direction`.
@@ -349,7 +352,10 @@ fn run(cli: Cli) -> ExitCode {
                 ExitCode::SUCCESS
             }
         }
-        Subcommand::Triage { on_zero_item } => {
+        Subcommand::Triage {
+            on_zero_item,
+            full_analysis,
+        } => {
             #[derive(Debug)]
             struct TaggedTest {
                 #[expect(unused)]
@@ -933,7 +939,9 @@ fn run(cli: Cli) -> ExitCode {
                 let sections = sections.iter().filter_map(Option::as_ref).join_with("");
                 println!("{platform:?}:{sections}")
             });
-            println!("Full analysis: {analysis:#?}");
+            if full_analysis {
+                println!("Full analysis: {analysis:#?}");
+            }
             ExitCode::SUCCESS
         }
         Subcommand::UpdateBacklog {
